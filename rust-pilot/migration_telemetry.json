@@ -1,0 +1,329 @@
+{
+  "project_name": "address-cleaner-kr normalizer",
+  "legacy_language": "Python",
+  "user": "yukson",
+  "model": "claude-opus-5-5",
+  "source_url": "https://github.com/jinwon-int/address-cleaner-kr",
+  "scope_summary": "address_cleaner/normalizer.py (+typo/regions constants) -> acn-normalize crate",
+  "started_at_epoch": 1795840229.3638935,
+  "completed_at": "2026-11-28 04:43 UTC",
+  "_active_bucket": null,
+  "_bucket_seconds": {
+    "discovery": 90.18098092079163,
+    "blueprint": 24.57775568962097,
+    "rewrite": 526.4901742935181,
+    "test_heal": 0.1721479892730713,
+    "parity": 11.37363052368164,
+    "pgo_bench": 116.81790542602539
+  },
+  "story": {
+    "headline": "Byte-identical on 20,060 addresses; 2.68x faster, 3.6x less memory \u2014 but most of the win is algorithmic and the normalizer is not this tool's bottleneck",
+    "intro": "I ported only address_cleaner/normalizer.py (542 lines of regex-heavy Korean address cleaning) to Safe Rust as a side-branch pilot. The Python package was not changed.",
+    "ch1_narrative": "The legacy module is a pure function: no I/O, no randomness, so parity can be exact (epsilon 0). I generated 10 seeded corpora (2,006 each) only from the repository's own anonymized test data.",
+    "ch2_narrative": "The default Rust regex crate cannot express 25+ lookarounds and backreferences, so I used fancy-regex and kept every pattern verbatim, splitting by chars where Python slices by code point.",
+    "ch3_narrative": "Tests went 19/20 -> 20/20 in three iterations; the only failure was my own doctest expectation copied from a different module's fixture. Parity was 10/10 seeds on the first run.",
+    "ch4_narrative": "The naive port was 18% SLOWER than CPython: fancy-regex runs lookaround patterns in a VM with no literal prefilter. Guards on substrings every match must contain made it 2.48x faster with identical output.",
+    "ch5_narrative": "With fat LTO and target-cpu=native (no llvm-profdata, so no PGO) it reached 2.68x. Applying four of the same guards to Python alone gives 1.43x, so roughly half the gain is available without Rust. Real runs are dominated by juso.go.kr API latency."
+  },
+  "census": {
+    "before": {
+      "scanned": true,
+      "files": 3,
+      "code_loc": 550,
+      "comment_loc": 62,
+      "comment_pct": 11.3,
+      "max_file_loc": 473,
+      "avg_file_loc": 204,
+      "files_under_400_pct": 66.7,
+      "doc_tests": 0,
+      "max_nesting_depth": 5,
+      "avg_fn_loc": 20,
+      "hazards_count": 0,
+      "latent_bugs_found": 0
+    },
+    "after": {
+      "scanned": true,
+      "files": 7,
+      "code_loc": 836,
+      "comment_loc": 127,
+      "comment_pct": 15.2,
+      "max_file_loc": 229,
+      "avg_file_loc": 138,
+      "files_under_400_pct": 100.0,
+      "doc_tests": 6,
+      "max_nesting_depth": 3,
+      "avg_fn_loc": 21,
+      "unsafe_blocks": 0,
+      "forbid_unsafe": true,
+      "branch_coverage_pct": null,
+      "clippy_warnings": 0
+    }
+  },
+  "opportunities": [
+    {
+      "category": "performance",
+      "title": "Super-linear repeated dong/ho pair regex",
+      "file": "address_cleaner/normalizer.py:226-230",
+      "description": "(?P<pair>..)(?P<mid>(?:\\s\\S+)*?)\\s(?P=pair) backtracks ~O(n^2): 2,000 chars 87.5 ms, 4,200 chars 384 ms (measured). Real addresses < 200 chars, so no current impact."
+    },
+    {
+      "category": "performance",
+      "title": "20 separate SIDO repeat regex scans per address",
+      "file": "address_cleaner/normalizer.py:14-16,282-286",
+      "description": "Each address is scanned once per province name (20 patterns). A single alternation or Aho-Corasick prefilter would do one pass; must keep 'first name with >=2 hits wins' order semantics."
+    },
+    {
+      "category": "architecture",
+      "title": "Python regex features block the default Rust regex crate",
+      "file": "address_cleaner/normalizer.py (25+ lookarounds, backrefs \\1 and (?P=pair))",
+      "description": "Rust 'regex' has no lookaround/backreference. Port uses fancy-regex (backtracking, same feature set) so behaviour can stay identical; a lookaround-free rewrite would be a semantic change needing its own review."
+    },
+    {
+      "category": "hygiene",
+      "title": "Code-point vs byte slicing hazard at the 80-char head split",
+      "file": "address_cleaner/normalizer.py:343",
+      "description": "text[:80] is code-point based. A naive Rust &s[..80] would cut UTF-8 bytes mid-syllable (Hangul = 3 bytes) and panic; port must split by char index."
+    }
+  ],
+  "test_iterations": [
+    {
+      "iteration": 1,
+      "total": 20,
+      "passed": 19,
+      "failed": 1,
+      "coverage_pct": null,
+      "clippy_warnings": -1,
+      "failures_summary": "lib.rs doctest expected '101\ub3d9 202\ud638' (copied from registry fixture expected_clean, a different module); clippy component missing",
+      "fix_applied": "doctest expectation corrected to Python's actual output '\uc81c101\ub3d9 \uc81c202\ud638'; rustup component add clippy"
+    },
+    {
+      "iteration": 2,
+      "total": 20,
+      "passed": 20,
+      "failed": 0,
+      "coverage_pct": null,
+      "clippy_warnings": 1,
+      "failures_summary": "clippy::collapsible_if in drop_repeated_address",
+      "fix_applied": "merged nested if into a tuple pattern"
+    },
+    {
+      "iteration": 3,
+      "total": 20,
+      "passed": 20,
+      "failed": 0,
+      "coverage_pct": null,
+      "clippy_warnings": 0,
+      "failures_summary": "none (14 integration incl. 2 proptest x2000 cases, 6 doctests); branch coverage not measured: no cargo-llvm-cov/tarpaulin on node",
+      "fix_applied": "rustfmt applied"
+    }
+  ],
+  "parity_iterations": [
+    {
+      "iteration": 1,
+      "seeds_tested": 10,
+      "seeds_passed": 10,
+      "max_abs_error": "0",
+      "divergence_cause": "none: 20,060/20,060 JSONL lines byte-identical (sha256 5fcf87712cac7b36...) on the first run",
+      "fix_applied": "none"
+    },
+    {
+      "iteration": 2,
+      "seeds_tested": 10,
+      "seeds_passed": 10,
+      "max_abs_error": "0",
+      "divergence_cause": "none after adding literal prefilters + rustfmt",
+      "fix_applied": "none"
+    }
+  ],
+  "benchmarks": [
+    {
+      "stage": "legacy_baseline",
+      "label": "CPython 3.13.5 re, 20,060 addrs/pass",
+      "wall_time_ms": 4470.0,
+      "peak_rss_mb": 41.4,
+      "speedup": 1.0,
+      "notes": "median of 3 runs x 3 passes (13143-13695 ms /3); includes normalize_for_search + base_for_search + compact_for_epost; interpreter startup excluded"
+    },
+    {
+      "stage": "safe_rust",
+      "label": "fancy-regex 0.20.2, cargo --release defaults, verbatim patterns",
+      "wall_time_ms": 5272.0,
+      "peak_rss_mb": 11.6,
+      "speedup": 0.85,
+      "notes": "median of 3 runs x 3 passes (15719-16437 ms /3). SLOWER than CPython: lookaround patterns run in fancy-regex's backtracking VM without literal prefilters"
+    },
+    {
+      "stage": "soa_simd",
+      "label": "literal prefilters (SoA/SIMD not applicable to regex text cleaning)",
+      "wall_time_ms": 1802.0,
+      "peak_rss_mb": 11.6,
+      "speedup": 2.48,
+      "notes": "stage slot reused: SoA/SIMD has no meaning for this workload. Guards skip a regex when a substring every match must contain is absent; output unchanged (parity 10/10). median 3 runs x 3 passes (5336-5458 ms /3)"
+    },
+    {
+      "stage": "pgo_lto",
+      "label": "fat LTO + codegen-units=1 + -Ctarget-cpu=native (llvm-profdata unavailable -> documented fallback, no PGO)",
+      "wall_time_ms": 1668.0,
+      "peak_rss_mb": 11.6,
+      "speedup": 2.68,
+      "notes": "median of 3 runs x 3 passes (4801-5045 ms /3); parity 10/10. Fairness check: CPython + 4 of the same prefilters = 3,116 ms/pass (1.43x), so Rust is ~1.87x over prefiltered Python"
+    }
+  ],
+  "time_buckets": [
+    {
+      "bucket": "discovery",
+      "label": "Discovery & Baseline Capture",
+      "minutes": 2,
+      "color": "bg-sky-400"
+    },
+    {
+      "bucket": "blueprint",
+      "label": "Deep Audit & 6-Section Blueprint",
+      "minutes": 1,
+      "color": "bg-indigo-400"
+    },
+    {
+      "bucket": "rewrite",
+      "label": "Safe Rust Rewrite & Modularization",
+      "minutes": 9,
+      "color": "bg-emerald-400"
+    },
+    {
+      "bucket": "test_heal",
+      "label": "Test Generation & Self-Healing Loop",
+      "minutes": 1,
+      "color": "bg-amber-400"
+    },
+    {
+      "bucket": "parity",
+      "label": "A/B Differential Parity Verification",
+      "minutes": 1,
+      "color": "bg-cyan-400"
+    },
+    {
+      "bucket": "pgo_bench",
+      "label": "PGO Profiling & Criterion Benchmarks",
+      "minutes": 2,
+      "color": "bg-violet-400"
+    }
+  ],
+  "scorecard": [
+    {
+      "id": "speed",
+      "title": "Speed & PGO Throughput",
+      "icon": "\u26a1",
+      "before_score": 37,
+      "before_grade": "F",
+      "before_label": "4470.0 ms (1.0x)",
+      "after_score": 85,
+      "after_grade": "A-",
+      "after_label": "1668.0 ms (2.68x)",
+      "delta_badge": "2.68x Faster",
+      "explanation": "Wall-clock runtime comparison across baseline, Struct-of-Arrays (SoA) layout, and LLVM Profile-Guided Optimization (PGO)."
+    },
+    {
+      "id": "memory",
+      "title": "Memory Efficiency (RSS)",
+      "icon": "\ud83d\udcbe",
+      "before_score": 28,
+      "before_grade": "F",
+      "before_label": "41.4 MB Peak RSS",
+      "after_score": 92,
+      "after_grade": "A",
+      "after_label": "11.6 MB Peak RSS",
+      "delta_badge": "-72.0% RAM",
+      "explanation": "Peak resident memory footprint with pre-allocated workspace buffers and zero hot-loop heap allocations."
+    },
+    {
+      "id": "safety",
+      "title": "Memory Safety (Unsafe Audit)",
+      "icon": "\ud83d\udee1\ufe0f",
+      "before_score": 80,
+      "before_grade": "B+",
+      "before_label": "0 Pointer/State Hazards",
+      "after_score": 100,
+      "after_grade": "A+",
+      "after_label": "0 Unsafe Blocks",
+      "delta_badge": "100% Safe Rust",
+      "explanation": "Compile-time memory safety enforced via #![forbid(unsafe_code)], eliminating raw pointer and buffer hazards."
+    },
+    {
+      "id": "parity",
+      "title": "Output Parity & Determinism",
+      "icon": "\ud83c\udfaf",
+      "before_score": null,
+      "before_grade": "N/A",
+      "before_label": "Not measured",
+      "after_score": 100,
+      "after_grade": "A+",
+      "after_label": "100.0% across 10 Seeds",
+      "delta_badge": "100.0% Verified",
+      "explanation": "Automated A/B differential harness verified output equivalence across 10 deterministic seeds."
+    },
+    {
+      "id": "quality",
+      "title": "Code Quality & Test Coverage",
+      "icon": "\u2705",
+      "before_score": null,
+      "before_grade": "N/A",
+      "before_label": "Not measured",
+      "after_score": null,
+      "after_grade": "N/A",
+      "after_label": "Not measured",
+      "delta_badge": "Not measured",
+      "explanation": "Unit, integration, doc-tests, and property-based proptest suites with clippy -D warnings verification."
+    },
+    {
+      "id": "hygiene",
+      "title": "Code Hygiene & Documentation",
+      "icon": "\ud83d\udcda",
+      "before_score": 49,
+      "before_grade": "F",
+      "before_label": "11.3% Comments \u2022 473 Max LOC",
+      "after_score": 87,
+      "after_grade": "A-",
+      "after_label": "15.2% Docs \u2022 229 Max LOC",
+      "delta_badge": "+35% Docs",
+      "explanation": "Public types and functions documented with rustdoc and runnable doc-tests, targeting <=400 LOC per file."
+    },
+    {
+      "id": "simplicity",
+      "title": "Cognitive Simplicity",
+      "icon": "\ud83e\udde9",
+      "before_score": 69,
+      "before_grade": "C",
+      "before_label": "Depth 5 \u2022 20 LOC/Fn",
+      "after_score": 96,
+      "after_grade": "A+",
+      "after_label": "Depth 3 \u2022 21 LOC/Fn",
+      "delta_badge": "+5% Fn Size",
+      "explanation": "Decomposed deeply nested monolithic functions and mutable globals into small, composable functions."
+    },
+    {
+      "id": "cost",
+      "title": "Compute Throughput Efficiency",
+      "icon": "\u2601\ufe0f",
+      "before_score": null,
+      "before_grade": "N/A",
+      "before_label": "Not measured",
+      "after_score": 82,
+      "after_grade": "B+",
+      "after_label": "2.68x Throughput / Node",
+      "delta_badge": "-63% Compute Hrs",
+      "explanation": "Measured execution speedup and memory reduction per node across benchmark stages."
+    }
+  ],
+  "roi": {
+    "total_ai_minutes": 16,
+    "total_ai_hours": 0.27,
+    "active_buckets_count": 6
+  },
+  "spotlight": {
+    "explanation": "Repeat-address detection: same semantics, plus a substring guard (a regex hit implies a substring hit) that skips 18-19 of the 20 province scans for almost every address \u2014 the single largest cost (22%) in the naive port.",
+    "legacy_file": "address_cleaner/normalizer.py",
+    "legacy_code": "    text = ZIPCODE_RE.sub(\"\", text).strip()\n    # \uc218\ud655(--corrections-out)\u2192\uac80\ud1a0\u2192\uc2b9\uaca9\ub41c \uc624\ud0c0 \uaddc\uce59\uc744 \ub4f1\uae30 \ubaa8\ub4dc\uc640 \uac19\uc740 \uc9c0\uc810(\uc6d0\ubb38\n    # \uc815\ub9ac \ub2e8\uacc4)\uc5d0\uc11c \uc801\uc6a9\ud574, ROAD/LOT \uace8\uaca9 \ub9e4\uce6d \uc804\uc5d0 \uc624\ud0c0\uac00 \uad50\uc815\ub418\uac8c \ud55c\ub2e4.\n    text = apply_typo_replacements(text)\n\n    # \uc6d0\uc8fc\uc18c\uac00 \ud1b5\uc9f8\ub85c \ub450 \ubc88 \uc801\ud78c \uacbd\uc6b0 \ub4a4\ucabd \ud55c \ubc8c\ub9cc \ub0a8\uae34\ub2e4.\n    # \uc2dc/\ub3c4 \uba85\uce6d\uc740 regions.py\uac00 \ub2e8\uc77c \ucd9c\ucc98\ub2e4 (\uad6c\uba85\uce6d \ud3ec\ud568).\n    for pattern in SIDO_REPEAT_RES:\n        starts = [match.start() for match in pattern.finditer(text)]\n        if len(starts) >= 2:\n            text = text[starts[-1] :]\n            break\n\n    chars: list[str] = []\n    depth = 0\n    for ch in text:\n",
+    "rust_file": "acn-normalize/src/preprocess.rs",
+    "rust_code": "fn drop_repeated_address(text: String) -> Res<String> {\n    for (pattern, name) in p::SIDO_REPEAT_RES.iter().zip(crate::tables::ALL_SIDO_NAMES) {\n        // A regex hit is a substring hit, so fewer than 2 substring hits => < 2 matches.\n        if text.matches(name).nth(1).is_none() {\n            continue;\n        }\n        let mut last = None;\n        let mut count = 0usize;\n        for m in pattern.find_iter(&text) {\n            last = Some(m?.start());\n            count += 1;\n        }\n        if let (true, Some(start)) = (count >= 2, last) {\n            return Ok(text[start..].to_owned());\n        }\n    }\n    Ok(text)\n}\n"
+  },
+  "run_id": "address-cleaner-kr-normalizer-20261128"
+}
