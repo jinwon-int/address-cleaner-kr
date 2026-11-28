@@ -128,6 +128,18 @@ BUILDING_DONG_MARKERS = {
 }
 
 
+def _sub_if(needles: tuple[str, ...], pattern: Any, repl: Any, text: str) -> str:
+    """``re.sub``을 하되, 매치가 반드시 품는 글자가 하나도 없으면 건너뛴다.
+
+    선필터(prefilter)다. ``needles``는 그 패턴의 모든 매치가 포함하는 리터럴이어야
+    하므로 건너뛰어도 결과가 같다. 주소 대부분에 없는 표기(번지, 층동, 블록 …)의
+    정규식 실행을 줄인다.
+    """
+    if not any(needle in text for needle in needles):
+        return text
+    return re.sub(pattern, repl, text)
+
+
 @dataclass(frozen=True)
 class NormalizedAddress:
     original: str
@@ -213,13 +225,20 @@ def normalize_unit_dong(text: Any) -> str:
     Duplicated unit phrases (``제비동동402호``, ``907호 동907호``) collapse to
     a single notation.
     """
+    text = str(text)
+    if "호" not in text:
+        # 아래 규칙은 모두 뒤따르는 '호'가 있어야 맞는다(선필터, 결과 동일).
+        return _dedupe_unit_tokens(normalize_spaces(text))
     # '제비동동402호'처럼 식별동 뒤에 중복된 동 표기는 하나로 합친다.
     value = re.sub(
-        r"([가-힣A-Za-z0-9]동)\s*동(?=\s*(?:제\s*)?\d{1,4}\s*호\b)", r"\1 ", str(text)
+        r"([가-힣A-Za-z0-9]동)\s*동(?=\s*(?:제\s*)?\d{1,4}\s*호\b)", r"\1 ", text
     )
     value = re.sub(r"동(?=\d{1,4}\s*호\b)", "동 ", value)
     value = ORPHAN_UNIT_DONG_RE.sub("", value)
     value = normalize_spaces(value)
+    if value.count("호") < 2:
+        # 아래 세 규칙은 '호'로 끝나는 토큰의 반복이라 '호'가 두 번 이상 있어야 한다.
+        return _dedupe_unit_tokens(value)
     # 같은 호 표기가 연달아 반복되면('404호 404호') 첫 표기만 남긴다.
     value = re.sub(r"(\S*\d{1,4}호)(?:\s+\1)+(?=\s|$)", r"\1", value)
     # '제비동 402호 … 제비동 402호'처럼 떨어져 반복된 동·호 구절도 정리한다.
@@ -235,6 +254,8 @@ def normalize_unit_dong(text: Any) -> str:
 
 def _strip_legal_description(text: str) -> str:
     """면적/도면 법적 기술을 잘라내고, 그 안에 있던 첫 호수만 상세부로 살린다."""
+    if "㎡" not in text and "도면" not in text:
+        return text
     match = LEGAL_DESC_START_RE.search(text)
     if not match:
         return text
@@ -251,7 +272,9 @@ def _fold_annotation_parens(text: str) -> str:
     동명 반복('(주안동)', '(영등포동2가)')은 지우고, 괄호에만 있던 건물명
     ('(테스트동, 샘플캐슬)')은 평문으로 남겨 검색어에서 살아남게 한다.
     """
-    text = ROAD_HINT_PAREN_RE.sub(" ", text)
+    if "(" not in text:
+        return normalize_spaces(text)
+    text = _sub_if(("도로명",), ROAD_HINT_PAREN_RE, " ", text)
 
     def fold(match: re.Match[str]) -> str:
         extra = normalize_spaces(match.group("extra"))
@@ -279,7 +302,9 @@ def preprocess_raw_address(raw_addr: Any) -> str:
 
     # 원주소가 통째로 두 번 적힌 경우 뒤쪽 한 벌만 남긴다.
     # 시/도 명칭은 regions.py가 단일 출처다 (구명칭 포함).
-    for pattern in SIDO_REPEAT_RES:
+    for name, pattern in zip(ALL_SIDO_NAMES, SIDO_REPEAT_RES):
+        if text.count(name) < 2:
+            continue  # 정규식 매치는 부분문자열 매치이므로 2회 미만이면 반복 아님
         starts = [match.start() for match in pattern.finditer(text)]
         if len(starts) >= 2:
             text = text[starts[-1] :]
@@ -305,33 +330,48 @@ def preprocess_raw_address(raw_addr: Any) -> str:
         return f"__P{len(placeholders) - 1}__"
 
     text = PAREN_CONTENT_RE.sub(protect, text)
-    text = ET_AL_RE.sub("", text)
-    text = re.sub(r"(?<=\s)\d+필지(?=\s|$)", "", text)
+    text = _sub_if(("외",), ET_AL_RE, "", text)
+    text = _sub_if(("필지",), r"(?<=\s)\d+필지(?=\s|$)", "", text)
     for i, value in enumerate(placeholders):
         text = text.replace(f"__P{i}__", value)
 
-    text = re.sub(r"(\d+호)호", r"\1", text)
-    text = re.sub(r"(\d+)번지\s*(\d+\s*호)", r"\1 \2", text)
-    text = re.sub(r"(\d+)번지", r"\1", text)
-    text = re.sub(r"(\d+)의(\d+)", r"\1-\2", text)
+    text = _sub_if(("호호",), r"(\d+호)호", r"\1", text)
+    text = _sub_if(("번지",), r"(\d+)번지\s*(\d+\s*호)", r"\1 \2", text)
+    text = _sub_if(("번지",), r"(\d+)번지", r"\1", text)
+    text = _sub_if(("의",), r"(\d+)의(\d+)", r"\1-\2", text)
 
     # 실전 실패 사례에서 나온 깨진 동·층·호 표기 복원 규칙들.
-    text = re.sub(r"(제\s*\d+)등(?![가-힣])", r"\1동", text)  # 제2등 → 제2동 오타
+    text = _sub_if(
+        ("등",), r"(제\s*\d+)등(?![가-힣])", r"\1동", text
+    )  # 제2등 → 제2동 오타
     # '비제2층'처럼 식별동 글자가 층 표기에 붙은 경우: 동 정보는 살리고 층만 뗀다.
-    text = re.sub(r"(?<![가-힣0-9])(비|에이|씨|디)(?=제\s*\d+\s*층)", r"\1동 ", text)
+    text = _sub_if(
+        ("층",), r"(?<![가-힣0-9])(비|에이|씨|디)(?=제\s*\d+\s*층)", r"\1동 ", text
+    )
     # '오피스텔410호'의 군더더기 어휘 제거. 건물명 끝의 '~오피스텔'은 보존한다.
-    text = re.sub(r"(?<![가-힣])(?:제\s*)?오피스텔(?=\s*\d{1,4}\s*호)", " ", text)
-    text = re.sub(r"(?<![가-힣])제?(비|에이|씨|디)-(?=\d{1,4}\s*호)", r"\1동 ", text)
-    text = re.sub(r"--\s*(\d{1,4})(?=\s|$)", r" \1호", text)  # '--408' 꼬리 호수
-    text = re.sub(r"(?<=\d)\s*-동(?=\s|$)", " ", text)  # '714-14-동' 고아 동
-    text = re.sub(r"(?<![가-힣0-9])\d+\s*층동(?=\s|$)", " ", text)  # '4층동' 잔재
+    text = _sub_if(
+        ("오피스텔",), r"(?<![가-힣])(?:제\s*)?오피스텔(?=\s*\d{1,4}\s*호)", " ", text
+    )
+    text = _sub_if(
+        ("-",), r"(?<![가-힣])제?(비|에이|씨|디)-(?=\d{1,4}\s*호)", r"\1동 ", text
+    )
+    text = _sub_if(
+        ("--",), r"--\s*(\d{1,4})(?=\s|$)", r" \1호", text
+    )  # '--408' 꼬리 호수
+    text = _sub_if(("-동",), r"(?<=\d)\s*-동(?=\s|$)", " ", text)  # '714-14-동' 고아 동
+    text = _sub_if(
+        ("층동",), r"(?<![가-힣0-9])\d+\s*층동(?=\s|$)", " ", text
+    )  # '4층동' 잔재
     text = re.sub(r"(?<=[0-9])[ㅏ-ㅣ]+", "", text)  # '제1ㅣ동' 같은 모음 자모 잔재
 
     # Common missing-space repairs from the legacy script.
     # '서울특별시강남구' → '서울특별시 강남구'. 다만 '서울특별시청'·'서울특별시립'은
     # 시/도명이 아니라 기관 이름의 일부이므로 가르지 않는다.
-    text = re.sub(
-        r"(특별시|광역시|특별자치시|특별자치도)(?![청립])(?=[가-힣])", r"\1 ", text
+    text = _sub_if(
+        ("특별시", "광역시", "특별자치"),
+        r"(특별시|광역시|특별자치시|특별자치도)(?![청립])(?=[가-힣])",
+        r"\1 ",
+        text,
     )
     text = re.sub(
         r"^(인천|서울|경기|부산|대구|광주|대전|울산|세종|경북|경남|충북|충남|전북|전남|강원|제주)"
@@ -363,8 +403,13 @@ def preprocess_raw_address(raw_addr: Any) -> str:
     head = re.sub(r"(번길)(\d)", r"\1 \2", head)
     text = head + tail
 
-    text = DEV_DISTRICT_PREFIX_RE.sub("", text)
-    text = DEV_DISTRICT_TOKEN_RE.sub("", text)
+    text = _sub_if(("블록", "블럭", "로트", "공구"), DEV_DISTRICT_PREFIX_RE, "", text)
+    text = _sub_if(
+        ("지구", "구역", "블록", "블럭", "로트", "공구"),
+        DEV_DISTRICT_TOKEN_RE,
+        "",
+        text,
+    )
 
     text = re.sub(
         r"(\d+(?:-\d+)?)"
@@ -385,7 +430,7 @@ def strip_api_unsafe_tokens(text: str) -> str:
 
 def strip_floor_detail(text: str) -> str:
     """Remove floor-only detail while preserving building, dong, and ho detail."""
-    return normalize_spaces(FLOOR_DETAIL_RE.sub(" ", text))
+    return normalize_spaces(_sub_if(("층", "반지하"), FLOOR_DETAIL_RE, " ", text))
 
 
 def _cut_detail(text: str) -> str:
